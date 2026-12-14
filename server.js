@@ -1,0 +1,1 @@
+const app=require('./api/index');app.listen(3005,()=>console.log('http://localhost:3005'));

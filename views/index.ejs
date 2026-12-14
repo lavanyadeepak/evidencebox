@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Evidence Box</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:720px;margin:auto;padding:16px;background:#f4f4f2;color:#1b1b1b}
+label{display:block;margin:12px 0 4px;font-weight:600}
+input[type=url],textarea{width:100%;box-sizing:border-box;padding:8px}
+button{margin-top:14px;padding:10px 18px}
+canvas{max-width:100%;margin-top:16px;display:block}
+.note{font-size:.9em;color:#555}
+</style></head><body>
+<h1>Evidence Box</h1>
+<p class="note">Your file is processed only in this browser and is never uploaded. Do not use this for sexual images of children: do not copy or edit them, report the link at cybercrime.gov.in.</p>
+<label for="file">Screenshot or video</label><input id="file" type="file" accept="image/*,video/*">
+<label for="url">Link to the post</label><input id="url" type="url" placeholder="https://www.facebook.com/...">
+<label for="notes">Notes</label><textarea id="notes" rows="2" maxlength="300"></textarea>
+<label for="stampText">Text to stamp across the media</label><input id="stampText" type="text" value="UNVERIFIED / FALSE CLAIM" maxlength="100" placeholder="e.g. WHATSAPP CONTENT REPORT, UCC, ABUSIVE CALL">
+<label><input id="stamp" type="checkbox" checked> Stamp this text across the media</label>
+<label><input id="fullip" type="checkbox"> Show my full IP (otherwise masked)</label>
+<button id="go">Box it</button>
+<p id="status" role="status"></p>
+<canvas id="c" hidden></canvas>
+<a id="dl" hidden>Download</a>
+<button id="zip" hidden type="button">Download original + report template (.zip)</button>
+<script>
+const $ = id => document.getElementById(id);
+let zipDownload;
+const mask = ip => ip.includes(':') ? ip.split(':').slice(0,3).join(':') + ':****' : ip.split('.').slice(0,2).join('.') + '.x.x';
+const load = (el, src, ev) => new Promise((ok, no) => { el.addEventListener(ev, () => ok(el), {once:true}); el.onerror = () => no(new Error('This file format cannot be opened')); el.src = src; });
+const hash = async f => [...new Uint8Array(await crypto.subtle.digest('SHA-256', await f.arrayBuffer()))].map(b => b.toString(16).padStart(2,'0')).join('');
+
+function wrap(ctx, text, width) {
+  const out = []; let line = '';
+  for (const ch of text) {
+    if (ch === '\n' || ctx.measureText(line + ch).width > width) { out.push(line); line = ch === '\n' ? '' : ch; }
+    else line += ch;
+  }
+  out.push(line); return out;
+}
+
+function save(blob, name) {
+  const a = $('dl'); a.href = URL.createObjectURL(blob); a.download = name; a.textContent = 'Download ' + name; a.hidden = false;
+}
+
+// Creates a small standards-compliant, uncompressed ZIP in the browser.
+function crc32(bytes) {
+  let crc = 0xffffffff;
+  for (const value of bytes) {
+    crc ^= value;
+    for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ (0xedb88320 & -(crc & 1));
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+const u16 = (n, i) => { i.setUint16(0, n, true); return new Uint8Array(i.buffer); };
+const u32 = (n, i) => { i.setUint32(0, n >>> 0, true); return new Uint8Array(i.buffer); };
+const concat = parts => { const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0)); let at = 0; for (const p of parts) { out.set(p, at); at += p.length; } return out; };
+
+function zipStore(files) {
+  const encoder = new TextEncoder(), local = [], central = [];
+  let offset = 0;
+  const now = new Date(), dosTime = (now.getHours() << 11) | (now.getMinutes() << 5) | Math.floor(now.getSeconds() / 2);
+  const dosDate = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+  for (const file of files) {
+    const name = encoder.encode(file.name), data = file.data, crc = crc32(data);
+    const header = concat([new Uint8Array([0x50,0x4b,0x03,0x04]), u16(20, new DataView(new ArrayBuffer(2))), u16(0x800, new DataView(new ArrayBuffer(2))), u16(0, new DataView(new ArrayBuffer(2))), u16(dosTime, new DataView(new ArrayBuffer(2))), u16(dosDate, new DataView(new ArrayBuffer(2))), u32(crc, new DataView(new ArrayBuffer(4))), u32(data.length, new DataView(new ArrayBuffer(4))), u32(data.length, new DataView(new ArrayBuffer(4))), u16(name.length, new DataView(new ArrayBuffer(2))), u16(0, new DataView(new ArrayBuffer(2))), name, data]);
+    local.push(header);
+    central.push(concat([new Uint8Array([0x50,0x4b,0x01,0x02]), u16(20, new DataView(new ArrayBuffer(2))), u16(20, new DataView(new ArrayBuffer(2))), u16(0x800, new DataView(new ArrayBuffer(2))), u16(0, new DataView(new ArrayBuffer(2))), u16(dosTime, new DataView(new ArrayBuffer(2))), u16(dosDate, new DataView(new ArrayBuffer(2))), u32(crc, new DataView(new ArrayBuffer(4))), u32(data.length, new DataView(new ArrayBuffer(4))), u32(data.length, new DataView(new ArrayBuffer(4))), u16(name.length, new DataView(new ArrayBuffer(2))), u16(0, new DataView(new ArrayBuffer(2))), u16(0, new DataView(new ArrayBuffer(2))), u16(0, new DataView(new ArrayBuffer(2))), u16(0, new DataView(new ArrayBuffer(2))), u32(0, new DataView(new ArrayBuffer(4))), u32(offset, new DataView(new ArrayBuffer(4))), name]));
+    offset += header.length;
+  }
+  const centralData = concat(central), localData = concat(local);
+  const end = concat([new Uint8Array([0x50,0x4b,0x05,0x06]), u16(0, new DataView(new ArrayBuffer(2))), u16(0, new DataView(new ArrayBuffer(2))), u16(files.length, new DataView(new ArrayBuffer(2))), u16(files.length, new DataView(new ArrayBuffer(2))), u32(centralData.length, new DataView(new ArrayBuffer(4))), u32(localData.length, new DataView(new ArrayBuffer(4))), u16(0, new DataView(new ArrayBuffer(2)))]);
+  return new Blob([localData, centralData, end], {type:'application/zip'});
+}
+
+function saveZip(blob, name) {
+  zipDownload = {blob, name}; $('zip').hidden = false;
+}
+
+$('zip').onclick = () => {
+  if (!zipDownload) return;
+  const a = document.createElement('a'); a.href = URL.createObjectURL(zipDownload.blob); a.download = zipDownload.name; a.click();
+};
+
+$('go').onclick = async () => {
+  const f = $('file').files[0];
+  if (!f) return $('status').textContent = 'Choose a file first.';
+  $('go').disabled = true; $('dl').hidden = true; $('zip').hidden = true; $('status').textContent = 'Working...';
+  try {
+    const s = await (await fetch('/stamp', {cache:'no-store'})).json();
+    const isVideo = f.type.startsWith('video/');
+    const src = URL.createObjectURL(f);
+    const media = isVideo ? await load(document.createElement('video'), src, 'loadeddata') : await load(new Image(), src, 'load');
+    const mw = media.videoWidth || media.naturalWidth, mh = media.videoHeight || media.naturalHeight;
+    const W = Math.min(Math.max(mw, 720), 1600), h = Math.round(mh * W / mw), pad = 16, fs = Math.round(W / 45), title = 'EXHIBIT/EVIDENCE';
+    const c = $('c'), ctx = c.getContext('2d');
+    ctx.font = fs + 'px monospace';
+    const lines = [
+      'Prepared: ' + new Date(s.utc).toLocaleString('en-IN', {timeZone:'Asia/Kolkata'}) + ' IST',
+      "Reporter's IP: " + ($('fullip').checked ? s.ip : mask(s.ip)),
+      'File: ' + f.name,
+      'SHA-256 of original: ' + await hash(f),
+      $('url').value && 'Post link: ' + $('url').value,
+      $('notes').value && 'Notes: ' + $('notes').value
+    ].filter(Boolean).flatMap(t => wrap(ctx, t, W - pad * 2));
+    const titleHeight = fs * 2.2, stamped = $('stamp').checked;
+    c.width = W + pad * 2; c.height = h + titleHeight + lines.length * fs * 1.5 + pad * 3; c.hidden = false;
+    const draw = () => {
+      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height);
+      ctx.fillStyle = '#111'; ctx.font = 'bold ' + Math.round(fs * 1.35) + 'px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(title, c.width / 2, pad + titleHeight / 2);
+      ctx.drawImage(media, pad, pad + titleHeight, W, h);
+      if (stamped && $('stampText').value.trim()) {
+        const text = $('stampText').value.trim(), angle = -Math.atan2(h, W);
+        ctx.save();
+        ctx.translate(pad + W / 2, pad + titleHeight + h / 2); ctx.rotate(angle);
+        ctx.font = 'bold 100px sans-serif';
+        const size = 100 * Math.hypot(W, h) * 0.8 / ctx.measureText(text).width;
+        ctx.font = 'bold ' + size + 'px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.lineWidth = size / 12; ctx.strokeStyle = 'rgba(255,255,255,.7)'; ctx.strokeText(text, 0, 0);
+        ctx.fillStyle = 'rgba(200,0,0,.6)'; ctx.fillText(text, 0, 0);
+        ctx.restore();
+      }
+      ctx.strokeStyle = '#c00'; ctx.lineWidth = 6; ctx.strokeRect(3, 3, c.width - 6, c.height - 6);
+      ctx.fillStyle = '#111'; ctx.font = fs + 'px monospace'; ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+      lines.forEach((t, i) => ctx.fillText(t, pad * 2, h + titleHeight + pad * 2 + i * fs * 1.5));
+    };
+    draw();
+    if (!isVideo) {
+      save(await new Promise(r => c.toBlob(r, 'image/png')), 'evidence.png');
+    } else {
+      $('status').textContent = 'Recording in real time. Keep this tab open.';
+      const stream = c.captureStream(30);
+      const ac = new AudioContext(); await ac.resume();
+      const dest = ac.createMediaStreamDestination();
+      ac.createMediaElementSource(media).connect(dest);
+      dest.stream.getAudioTracks().forEach(t => stream.addTrack(t));
+      const type = ['video/mp4', 'video/webm'].find(t => MediaRecorder.isTypeSupported(t));
+      const rec = new MediaRecorder(stream, {mimeType:type}), chunks = [];
+      rec.ondataavailable = e => chunks.push(e.data);
+      const done = new Promise(r => rec.onstop = r);
+      media.onended = () => rec.stop();
+      rec.start(); await media.play();
+      (function loop() { draw(); if (!media.ended) requestAnimationFrame(loop); })();
+      await done; await ac.close();
+      save(new Blob(chunks, {type}), 'evidence.' + (type.includes('mp4') ? 'mp4' : 'webm'));
+    }
+    const template = [
+      'LAW-ENFORCEMENT SUBMISSION TEMPLATE', '',
+      'Subject: ' + ($('stampText').value.trim() || 'Report of potentially unlawful online content'),
+      'Report category: ' + ($('stampText').value.trim() || '[insert category]'),
+      'Date prepared: ' + new Date(s.utc).toLocaleString('en-IN', {timeZone:'Asia/Kolkata'}) + ' IST',
+      'Original filename: ' + f.name,
+      'SHA-256 of original: ' + await hash(f),
+      'Post link: ' + ($('url').value || '[insert post URL]'),
+      'Reporter notes: ' + ($('notes').value || '[add relevant context]'), '',
+      'I am submitting the attached original file and the associated evidence record for investigation.',
+      'Please preserve the original file and its metadata as evidence.', '',
+      'Reporter name/contact: [insert contact details]',
+      'Signature: ____________________    Date: ____________________'
+    ].join('\r\n');
+    const safeName = f.name.replace(/[^a-z0-9._-]+/gi, '_') || 'original-file';
+    saveZip(zipStore([{name: safeName, data: new Uint8Array(await f.arrayBuffer())}, {name: 'law-enforcement-submission-template.txt', data: new TextEncoder().encode(template)}]), 'evidence-submission.zip');
+    $('status').textContent = 'Ready.';
+  } catch (e) { $('status').textContent = 'Failed: ' + e.message; }
+  $('go').disabled = false;
+};
+</script></body></html>
